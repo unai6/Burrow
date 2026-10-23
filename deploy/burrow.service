@@ -1,0 +1,42 @@
+# Install: copy the binary to /usr/local/bin/burrow, then as root:
+#   useradd --system --no-create-home --shell /usr/sbin/nologin burrow
+#   install -d -m 750 -g burrow /etc/burrow
+#   burrow user add <you>                      # writes /etc/burrow/users.json
+#   chgrp burrow /etc/burrow/users.json
+#   cp burrow.service /etc/systemd/system/ && systemctl enable --now burrow
+#
+# /etc/burrow.env (chmod 600):
+#   BURROW_DOMAIN=tunnel.example.com
+#
+# Users can be added or removed while the server runs; it re-reads the file on
+# every login. Which user owns which name is kept in /var/lib/burrow.
+
+[Unit]
+Description=burrow tunnel server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/burrow.env
+ExecStart=/usr/local/bin/burrow server \
+  --users /etc/burrow/users.json \
+  --tls-cert /etc/letsencrypt/live/${BURROW_DOMAIN}/fullchain.pem \
+  --tls-key /etc/letsencrypt/live/${BURROW_DOMAIN}/privkey.pem
+Restart=always
+RestartSec=2
+
+# Run unprivileged, but allow binding ports 80 and 443 and reading the certificates.
+User=burrow
+Group=burrow
+StateDirectory=burrow
+StateDirectoryMode=0700
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

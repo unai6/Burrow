@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>burrow inspector</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --panel: #f6f7f9; --fg: #1d1f23; --muted: #6b7280; --line: #e5e7eb; --hover: #eef0f3; --sel: #e3ecfb;
+    --ok: #15803d; --redir: #0e7490; --warn: #b45309; --err: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181d; --panel: #1c1f25; --fg: #e6e8eb; --muted: #9aa1ab; --line: #2a2e36; --hover: #23272e; --sel: #1f2c44;
+      --ok: #4ade80; --redir: #67e8f9; --warn: #fbbf24; --err: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header strong { font-size: 15px; }
+  header a { color: inherit; font-weight: 600; word-break: break-all; }
+  .spacer { flex: 1; }
+  .muted { color: var(--muted); }
+  .pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; }
+  .pill.on { color: var(--ok); }
+  .pill.off { color: var(--warn); }
+  button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+  button:hover { background: var(--hover); }
+  main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); min-height: calc(100vh - 56px); }
+  @media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } #detail { border-left: 0; border-top: 1px solid var(--line); } }
+  table { width: 100%; border-collapse: collapse; }
+  #list th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted); padding: 8px 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); }
+  #list td { padding: 7px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  #list tbody tr { cursor: pointer; }
+  #list tbody tr:hover { background: var(--hover); }
+  #list tbody tr.selected { background: var(--sel); }
+  td.path { overflow: hidden; text-overflow: ellipsis; max-width: 0; width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  td.method { font-weight: 600; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .badge { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--ok); } .redir { color: var(--redir); } .warn { color: var(--warn); } .err { color: var(--err); }
+  #detail { border-left: 1px solid var(--line); padding: 16px 20px; overflow-wrap: anywhere; }
+  #detail h2 { font-size: 16px; margin: 0 0 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #detail h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 20px 0 6px; }
+  table.headers th, table.headers td { text-align: left; vertical-align: top; padding: 3px 0; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  table.headers td.masked { color: var(--muted); cursor: pointer; font-style: italic; }
+  table.headers th { font-weight: 500; color: var(--muted); padding-right: 16px; white-space: nowrap; width: 1%; }
+  .empty { padding: 32px 20px; }
+</style>
+</head>
+<body>
+<header>
+  <strong>burrow</strong>
+  <span id="state" class="pill off">connecting…</span>
+  <a id="url" target="_blank" rel="noreferrer"></a>
+  <span class="muted">→ <span id="target"></span></span>
+  <span class="spacer"></span>
+  <span id="count" class="muted"></span>
+  <button id="clear" type="button">Clear</button>
+</header>
+<main>
+  <section id="list">
+    <table>
+      <thead><tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th class="num">Duration</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="empty muted">No requests yet. Open your public URL and they'll show up here.</p>
+  </section>
+  <section id="detail" class="muted">Select a request to see its headers.</section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let requests = [];
+  let selected = null;
+  let lastKey = "";
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  const statusClass = (s) => (s >= 500 ? "err" : s >= 400 ? "warn" : s >= 300 ? "redir" : "ok");
+  const formatTime = (ms) => new Date(ms).toLocaleTimeString();
+  const formatDuration = (ms) => (ms < 1000 ? `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`);
+
+  function renderRows() {
+    const rows = $("rows");
+    rows.replaceChildren();
+    for (const r of requests) {
+      const tr = el("tr");
+      if (r.id === selected) tr.classList.add("selected");
+      const status = el("td");
+      status.append(el("span", "badge " + statusClass(r.status), String(r.status)));
+      const path = el("td", "path", r.path);
+      path.title = r.path;
+      tr.append(el("td", "muted", formatTime(r.time)), el("td", "method", r.method), path, status, el("td", "num muted", formatDuration(r.duration_ms)));
+      tr.onclick = () => { selected = r.id; renderRows(); renderDetail(); };
+      rows.append(tr);
+    }
+    $("empty").hidden = requests.length > 0;
+  }
+
+  function headerTable(title, headers) {
+    const section = el("div");
+    section.append(el("h3", null, title));
+    const table = el("table", "headers");
+    for (const [name, value] of headers) {
+      const tr = el("tr");
+      tr.append(el("th", null, name), headerValue(name, value));
+      table.append(tr);
+    }
+    section.append(table);
+    return section;
+  }
+
+  // Values that may hold a visitor's credentials stay hidden until clicked, so they
+  // don't leak in a screen share.
+  const SENSITIVE = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie"]);
+  function headerValue(name, value) {
+    if (!SENSITIVE.has(name.toLowerCase())) return el("td", null, value);
+    const td = el("td", "masked", "hidden · click to show");
+    td.title = "May contain a password or session. Click to show.";
+    td.onclick = () => { td.textContent = value; td.className = ""; td.onclick = null; td.title = ""; };
+    return td;
+  }
+
+  function renderDetail() {
+    const detail = $("detail");
+    const r = requests.find((x) => x.id === selected);
+    detail.replaceChildren();
+    detail.classList.toggle("muted", !r);
+    if (!r) { detail.textContent = "Select a request to see its headers."; return; }
+    const title = el("h2");
+    title.append(el("span", "badge " + statusClass(r.status), String(r.status)), ` ${r.method} ${r.path}`);
+    detail.append(title);
+    detail.append(el("p", "muted", [formatTime(r.time), formatDuration(r.duration_ms), r.client_ip && `from ${r.client_ip}`].filter(Boolean).join(" · ")));
+    detail.append(headerTable("Request headers", r.request_headers), headerTable("Response headers", r.response_headers));
+  }
+
+  async function refresh() {
+    try {
+      const [status, list] = await Promise.all([
+        fetch("/api/status").then((r) => r.json()),
+        fetch("/api/requests").then((r) => r.json()),
+      ]);
+      $("state").textContent = status.online ? "online" : "reconnecting";
+      $("state").className = "pill " + (status.online ? "on" : "off");
+      $("url").textContent = status.url || "";
+      // Only web links: a misbehaving server mustn't be able to plant a javascript: URL.
+      $("url").href = /^https?:\/\//i.test(status.url || "") ? status.url : "#";
+      $("target").textContent = "http://" + status.target;
+      $("count").textContent = `${status.total} ${status.total === 1 ? "request" : "requests"}`;
+      const key = `${list.length}:${list[0] ? list[0].id : 0}`;
+      if (key !== lastKey) {
+        lastKey = key;
+        requests = list;
+        renderRows();
+        renderDetail();
+      }
+    } catch {
+      $("state").textContent = "burrow isn't running";
+      $("state").className = "pill off";
+    }
+  }
+
+  $("clear").onclick = async () => {
+    await fetch("/api/requests", { method: "DELETE" });
+    selected = null;
+    refresh();
+  };
+  refresh();
+  setInterval(refresh, 1000);
+</script>
+</body>
+</html>
